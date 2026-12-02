@@ -5,9 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#2563eb" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="OdontoPay" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>OdontoPay v2 - Gestão de Atendimentos & Repasses</title>
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -581,8 +585,12 @@
       });
     }
 
-    // Pede ao navegador para não apagar os dados locais (importante no iPhone).
-    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+    // Pede ao navegador para não apagar os dados locais por falta de espaço/uso (Safari/iOS e Chrome)
+    if (navigator.storage && navigator.storage.persist) {
+      window.addEventListener("load", () => {
+        navigator.storage.persisted().then((ok) => ok || navigator.storage.persist()).catch(() => {});
+      });
+    }
 
     // Reenvia a fila assim que a internet volta ou o app volta para a tela.
     function retryPendingSync() {
