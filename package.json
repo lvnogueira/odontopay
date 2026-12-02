@@ -1,0 +1,15 @@
+{
+  "name": "odontopay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply odontopay --remote",
+    "db:migrate:local": "wrangler d1 migrations apply odontopay --local",
+    "migrate:sheet": "node scripts/migrate-from-sheet.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}

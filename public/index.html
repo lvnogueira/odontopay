@@ -5,9 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#2563eb" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="OdontoPay" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>OdontoPay v2 - Gestão de Atendimentos & Repasses</title>
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -159,7 +163,7 @@
         </div>
 
         <div class="flex items-center gap-2">
-          <button type="button" onclick="syncFromCloud(true)" title="Sincronizar com Planilha" class="p-2 rounded-xl bg-brandBlue-50 hover:bg-brandBlue-100 text-brandBlue-700 transition">
+          <button type="button" onclick="syncFromCloud(true)" title="Sincronizar" class="p-2 rounded-xl bg-brandBlue-50 hover:bg-brandBlue-100 text-brandBlue-700 transition">
             <svg id="sync-icon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
@@ -456,12 +460,12 @@
           <div class="border-t border-brandBlue-100 pt-5 space-y-4">
             <div>
               <h3 class="text-sm font-extrabold text-brandBlue-900">Conexão Nuvem & Motor de IA</h3>
-              <p class="text-xs text-slate-500">A planilha <strong>OdontoPay BD</strong> já está conectada e guarda tanto os atendimentos quanto a chave segura da IA no servidor.</p>
+              <p class="text-xs text-slate-500">O banco de dados seguro do <strong>OdontoPay</strong> já está conectado e guarda tanto os atendimentos quanto a chave da IA no servidor.</p>
             </div>
 
             <div>
-              <label class="block text-xs font-bold text-brandBlue-900 mb-1">URL do Banco de Dados (Google Apps Script)</label>
-              <input type="url" id="cfg-sheet-url" required class="w-full rounded-xl border border-brandBlue-200 bg-white px-3.5 py-2.5 text-xs font-mono text-slate-700">
+              <label class="block text-xs font-bold text-brandBlue-900 mb-1">Endereço do Servidor</label>
+              <input type="url" id="cfg-sheet-url" readonly class="w-full rounded-xl border border-brandBlue-200 bg-white px-3.5 py-2.5 text-xs font-mono text-slate-700">
             </div>
           </div>
 
@@ -541,17 +545,24 @@
   <div id="toast" class="fixed bottom-5 right-5 z-50 hidden max-w-xs bg-brandBlue-900 text-white text-xs font-bold px-4 py-3 rounded-2xl shadow-xl border border-brandBlue-700"></div>
 
   <script>
-    const CORRECT_PIN = "3619";
-    const DEFAULT_SHEET_URL = "https://script.google.com/macros/s/AKfycbxM-ATzLU4v4CaCwSKAKj1SmXYvovSJBJgdx0YY-JEBLlrFf4vv_ingNiD7dOV4pDwu/exec";
+    // API no mesmo domínio do app (Cloudflare Worker). O PIN é conferido só no servidor.
+    const API_BASE = "/api";
+    const SESSION_KEY = "odontopay_session_v1";
+    const LOCAL_PIN_KEY = "odontopay_localpin_v1";
+    const OUTBOX_KEY = "odontopay_outbox_v1";
+    const REJECTED_KEY = "odontopay_rejected_v1"; // alterações recusadas pelo servidor: guardadas, nunca descartadas
+    const MAX_LOCAL_PIN_FAILS = 5;
 
     let pinBuffer = "";
+    let pinChecking = false;
+    let localPinFails = 0;
     let appointments = [];
+    let outbox = [];
     let rules = {
       particularPct: 50,
       particularMonths: 1,
       convenioPct: 40,
       convenioMonths: 2,
-      sheetUrl: DEFAULT_SHEET_URL,
       updatedAt: 0
     };
 
@@ -573,6 +584,23 @@
         navigator.serviceWorker.register("./sw.js").catch(() => {});
       });
     }
+
+    // Pede ao navegador para não apagar os dados locais por falta de espaço/uso (Safari/iOS e Chrome)
+    if (navigator.storage && navigator.storage.persist) {
+      window.addEventListener("load", () => {
+        navigator.storage.persisted().then((ok) => ok || navigator.storage.persist()).catch(() => {});
+      });
+    }
+
+    // Reenvia a fila assim que a internet volta ou o app volta para a tela.
+    function retryPendingSync() {
+      if (outbox.length > 0 && getSession() && navigator.onLine !== false) {
+        pushToCloud().catch(() => {});
+      }
+    }
+    window.addEventListener("online", retryPendingSync);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") retryPendingSync(); });
+    setInterval(retryPendingSync, 60000);
 
     window.addEventListener("DOMContentLoaded", () => {
       loadLocalCache();
@@ -596,18 +624,118 @@
         try {
           const parsed = JSON.parse(savedRules);
           rules = { ...rules, ...parsed };
-          if (!rules.sheetUrl) rules.sheetUrl = DEFAULT_SHEET_URL;
+          delete rules.sheetUrl; // resquício da versão com planilha
         } catch (e) {}
       }
       const savedApps = safeGetStorage("odontopay_apps_v5");
       if (savedApps) {
         try { appointments = JSON.parse(savedApps) || []; } catch (e) { appointments = []; }
       }
+      const savedOutbox = safeGetStorage(OUTBOX_KEY);
+      if (savedOutbox) {
+        try { outbox = JSON.parse(savedOutbox) || []; } catch (e) { outbox = []; }
+      }
     }
 
     function saveLocalCache() {
       safeSetStorage("odontopay_rules_v5", JSON.stringify(rules));
       safeSetStorage("odontopay_apps_v5", JSON.stringify(appointments));
+      safeSetStorage(OUTBOX_KEY, JSON.stringify(outbox));
+    }
+
+    // ==================== SESSÃO & API ====================
+    function getSession() {
+      try {
+        const s = JSON.parse(safeGetStorage(SESSION_KEY) || "null");
+        if (s && s.token && s.expiresAt > Date.now()) return s;
+      } catch (e) {}
+      return null;
+    }
+
+    function clearSession() {
+      try { localStorage.removeItem(SESSION_KEY); localStorage.removeItem(LOCAL_PIN_KEY); } catch (e) {}
+    }
+
+    async function hashPinLocal(pin, saltB64) {
+      const enc = new TextEncoder();
+      const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
+      const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 150000, hash: "SHA-256" }, key, 256);
+      return btoa(String.fromCharCode(...new Uint8Array(bits)));
+    }
+
+    async function rememberPinLocally(pin) {
+      try {
+        const salt = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+        const hash = await hashPinLocal(pin, salt);
+        safeSetStorage(LOCAL_PIN_KEY, JSON.stringify({ salt, hash }));
+      } catch (e) {}
+    }
+
+    // Retorna { ok: true } ou { ok: false, msg }
+    async function verifyPin(pin) {
+      // Aparelho já autenticado: confere o PIN localmente (funciona offline).
+      const session = getSession();
+      let local = null;
+      try { local = JSON.parse(safeGetStorage(LOCAL_PIN_KEY) || "null"); } catch (e) {}
+      if (session && local && local.salt && local.hash) {
+        try {
+          if ((await hashPinLocal(pin, local.salt)) === local.hash) {
+            localPinFails = 0;
+            return { ok: true };
+          }
+          localPinFails++;
+          if (localPinFails >= MAX_LOCAL_PIN_FAILS) {
+            // Muitas tentativas no aparelho: exige nova validação no servidor.
+            clearSession();
+            localPinFails = 0;
+          }
+          return { ok: false, msg: "PIN incorreto. Tente novamente." };
+        } catch (e) {}
+      }
+
+      // Primeiro acesso neste aparelho: valida no servidor.
+      try {
+        const res = await fetch(API_BASE + "/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok && data.token) {
+          safeSetStorage(SESSION_KEY, JSON.stringify({ token: data.token, expiresAt: data.expiresAt }));
+          await rememberPinLocally(pin);
+          return { ok: true };
+        }
+        if (res.status === 429 && data.lockedUntil) {
+          const mins = Math.max(1, Math.ceil((data.lockedUntil - Date.now()) / 60000));
+          return { ok: false, msg: `Muitas tentativas. Tente em ${mins} min.` };
+        }
+        return { ok: false, msg: "PIN incorreto. Tente novamente." };
+      } catch (e) {
+        return { ok: false, msg: "Sem conexão para validar o PIN." };
+      }
+    }
+
+    async function apiFetch(path, options = {}) {
+      const session = getSession();
+      if (!session) throw Object.assign(new Error("sem sessão"), { status: 401 });
+      const res = await fetch(API_BASE + path, {
+        ...options,
+        headers: {
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...(options.headers || {}),
+          Authorization: "Bearer " + session.token
+        }
+      });
+      if (res.status === 401) {
+        clearSession();
+        lockApp();
+        throw Object.assign(new Error("sessão expirada"), { status: 401 });
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(data.error || "erro " + res.status), { status: res.status });
+      return data;
     }
 
     // ==================== PIN ====================
@@ -621,13 +749,23 @@
     }
 
     function pressPinDigit(digit) {
-      if (pinBuffer.length >= 4) return;
+      if (pinBuffer.length >= 4 || pinChecking) return;
       pinBuffer += digit;
       document.getElementById("pin-error-msg").textContent = "";
       updatePinDots(false);
 
       if (pinBuffer.length === 4) {
-        if (pinBuffer === CORRECT_PIN) {
+        checkPinBuffer();
+      }
+    }
+
+    async function checkPinBuffer() {
+      pinChecking = true;
+      let result;
+      try { result = await verifyPin(pinBuffer); } finally { pinChecking = false; }
+      {
+        if (result.ok) {
+          pinBuffer = "";
           setTimeout(() => {
             document.getElementById("pin-screen").classList.add("hidden");
             document.getElementById("app-shell").classList.remove("hidden");
@@ -636,7 +774,7 @@
           }, 150);
         } else {
           updatePinDots(true);
-          document.getElementById("pin-error-msg").textContent = "PIN incorreto. Tente novamente.";
+          document.getElementById("pin-error-msg").textContent = result.msg || "PIN incorreto. Tente novamente.";
           const card = document.getElementById("pin-card");
           card.classList.remove("animate-shake");
           void card.offsetWidth;
@@ -650,7 +788,7 @@
     }
 
     function backspacePinDigit() {
-      if (pinBuffer.length > 0) {
+      if (pinBuffer.length > 0 && !pinChecking) {
         pinBuffer = pinBuffer.slice(0, -1);
         updatePinDots(false);
       }
@@ -681,50 +819,95 @@
     }
 
     async function syncFromCloud(showNotification = false) {
-      if (!rules.sheetUrl) {
+      if (!getSession()) {
         setSyncStatus("offline", "Salvo no aparelho");
         return;
       }
       setSyncStatus("loading", "Sincronizando...");
       try {
-        const urlNoCache = rules.sheetUrl + (rules.sheetUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
-        const res = await fetch(urlNoCache);
-        const data = await res.json();
+        await flushOutbox();
+        const data = await apiFetch("/data");
         if (data && Array.isArray(data.appointments)) {
-          appointments = data.appointments;
+          // O servidor é a fonte da verdade, mas alterações feitas enquanto a lista
+          // era baixada (ainda na fila) são reaplicadas por cima para não sumirem da tela.
+          const list = data.appointments.slice();
+          for (const op of outbox) {
+            const id = op.kind === "upsert" ? op.item.id : op.id;
+            const i = list.findIndex(a => a.id === id);
+            if (op.kind === "upsert") { if (i === -1) list.unshift(op.item); else list[i] = op.item; }
+            else if (op.kind === "delete" && i !== -1) list.splice(i, 1);
+          }
+          appointments = list;
         }
         if (data && data.rules && (Number(data.rules.updatedAt || 0) >= Number(rules.updatedAt || 0))) {
-          const currentUrl = rules.sheetUrl;
-          rules = { ...rules, ...data.rules, sheetUrl: currentUrl };
+          rules = { ...rules, ...data.rules };
           applyRulesToForm();
           recalculatePreview();
         }
         saveLocalCache();
         refreshAllViews();
-        setSyncStatus("ok", "Online • Planilha Google");
-        if (showNotification) showToast("Dados sincronizados com a planilha!");
+        setSyncStatus("ok", "Online • Sincronizado");
+        if (showNotification) showToast("Dados sincronizados com a nuvem!");
       } catch (err) {
-        console.warn("Erro ao ler planilha:", err);
+        console.warn("Erro ao sincronizar:", err);
         setSyncStatus("offline", "Modo offline (cache local)");
         refreshAllViews();
       }
     }
 
-    async function pushToCloud() {
-      rules.updatedAt = Date.now();
+    // Cada alteração vira uma operação na fila; a fila é enviada ao servidor
+    // (e fica guardada no aparelho se estiver sem internet).
+    function queueOp(op) {
+      const key = op.kind === "rules" ? "rules" : "app:" + (op.item ? op.item.id : op.id);
+      outbox = outbox.filter(o => o.key !== key);
+      outbox.push({ ...op, key });
       saveLocalCache();
-      if (!rules.sheetUrl) return;
+    }
+
+    let flushing = null;
+    function flushOutbox() {
+      if (!flushing) {
+        flushing = (async () => {
+          while (outbox.length > 0) {
+            const op = outbox[0];
+            try {
+              if (op.kind === "upsert") {
+                await apiFetch("/appointments/" + encodeURIComponent(op.item.id), { method: "PUT", body: JSON.stringify(op.item) });
+              } else if (op.kind === "delete") {
+                await apiFetch("/appointments/" + encodeURIComponent(op.id), { method: "DELETE" });
+              } else if (op.kind === "rules") {
+                await apiFetch("/rules", { method: "PUT", body: JSON.stringify(op.rules) });
+              }
+            } catch (err) {
+              // Erro de validação (400/413/422) não adianta repetir. Para não travar a fila,
+              // a operação sai da fila mas fica guardada no aparelho (nada é descartado).
+              if (![400, 413, 422].includes(err.status)) throw err;
+              console.warn("Operação recusada pelo servidor:", op, err);
+              try {
+                const rejected = JSON.parse(safeGetStorage(REJECTED_KEY) || "[]");
+                rejected.push({ ...op, error: err.message, at: new Date().toISOString() });
+                safeSetStorage(REJECTED_KEY, JSON.stringify(rejected));
+              } catch (e) {}
+            }
+            outbox.shift();
+            saveLocalCache();
+          }
+        })().finally(() => { flushing = null; });
+      }
+      return flushing;
+    }
+
+    async function pushToCloud(op) {
+      if (op && op.kind === "rules") rules.updatedAt = Date.now();
+      if (op) queueOp(op.kind === "rules" ? { kind: "rules", rules: { ...rules } } : op);
+      saveLocalCache();
+      if (!getSession()) return;
       setSyncStatus("loading", "Salvando na nuvem...");
       try {
-        await fetch(rules.sheetUrl, {
-          method: "POST",
-          mode: "no-cors",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({ appointments, rules })
-        });
-        setSyncStatus("ok", "Online • Salvo na Planilha");
+        await flushOutbox();
+        setSyncStatus("ok", "Online • Salvo na nuvem");
       } catch (err) {
-        console.warn("Erro ao enviar para planilha:", err);
+        console.warn("Erro ao enviar para a nuvem:", err);
         setSyncStatus("offline", "Salvo localmente");
       }
     }
@@ -816,15 +999,12 @@
       statusEl.classList.remove("hidden");
       statusEl.textContent = "Analisando frase com IA...";
 
-      if (rules.sheetUrl) {
+      if (getSession()) {
         try {
-          const response = await fetch(rules.sheetUrl, {
+          const data = await apiFetch("/ai/parse", {
             method: "POST",
-            redirect: "follow",
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
-            body: JSON.stringify({ action: "parse_voice", transcript: text })
+            body: JSON.stringify({ transcript: text })
           });
-          const data = await response.json();
           if (data && data.ok && data.parsed) {
             fillFormFromParsed(data.parsed);
             statusEl.textContent = "✨ Preenchido pela IA Gemini! Confira e clique em Salvar.";
@@ -859,20 +1039,20 @@
       let applied = false;
 
       // 1. Tenta via IA Gemini no servidor
-      if (rules.sheetUrl) {
+      let editedIdx = -1;
+      if (getSession()) {
         try {
-          const response = await fetch(rules.sheetUrl, {
+          await flushOutbox().catch(() => {}); // garante que o servidor conhece os atendimentos novos
+          const data = await apiFetch("/ai/edit", {
             method: "POST",
-            redirect: "follow",
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
-            body: JSON.stringify({ action: "edit_voice", transcript: text, appointments })
+            body: JSON.stringify({ transcript: text })
           });
-          const data = await response.json();
           if (data && data.ok && data.edit && data.edit.targetId && data.edit.updates) {
             const idx = appointments.findIndex(a => a.id === data.edit.targetId);
             if (idx !== -1) {
               applyUpdatesToAppointment(idx, data.edit.updates);
               statusEl.textContent = `✨ Atendimento de ${appointments[idx].patientName} atualizado pela IA!`;
+              editedIdx = idx;
               applied = true;
             }
           }
@@ -887,6 +1067,7 @@
         if (localEdit && localEdit.idx !== -1) {
           applyUpdatesToAppointment(localEdit.idx, localEdit.updates);
           statusEl.textContent = `✅ Atendimento de ${appointments[localEdit.idx].patientName} atualizado!`;
+          editedIdx = localEdit.idx;
           applied = true;
         } else {
           statusEl.textContent = "⚠️ Não encontrei o paciente citado. Clique em 'Editar' no cartão abaixo.";
@@ -896,7 +1077,7 @@
 
       document.getElementById("edit-voice-transcript").value = "";
       refreshAllViews();
-      await pushToCloud();
+      await pushToCloud({ kind: "upsert", item: { ...appointments[editedIdx] } });
     }
 
     function parseEditLocally(text) {
@@ -981,7 +1162,7 @@
       closeEditModal();
       refreshAllViews();
       showToast("Atendimento atualizado com sucesso!");
-      await pushToCloud();
+      await pushToCloud({ kind: "upsert", item: { ...appointments[idx] } });
     }
 
     // ==================== AUXILIARES DE CADASTRO ====================
@@ -1108,7 +1289,7 @@
       resetAppointmentForm();
       refreshAllViews();
       showToast(`Atendimento de ${patientName} salvo! Recebimento em ${formatMonthLabel(payoutMonth)}.`);
-      await pushToCloud();
+      await pushToCloud({ kind: "upsert", item: { ...item } });
     }
 
     function resetAppointmentForm() {
@@ -1127,7 +1308,7 @@
       document.getElementById("cfg-part-months").value = String(rules.particularMonths);
       document.getElementById("cfg-conv-pct").value = rules.convenioPct;
       document.getElementById("cfg-conv-months").value = String(rules.convenioMonths);
-      document.getElementById("cfg-sheet-url").value = rules.sheetUrl || DEFAULT_SHEET_URL;
+      document.getElementById("cfg-sheet-url").value = location.origin;
     }
 
     async function saveRules(e) {
@@ -1136,11 +1317,10 @@
       rules.particularMonths = parseInt(document.getElementById("cfg-part-months").value, 10) || 0;
       rules.convenioPct = parseFloat(document.getElementById("cfg-conv-pct").value) || 0;
       rules.convenioMonths = parseInt(document.getElementById("cfg-conv-months").value, 10) || 0;
-      rules.sheetUrl = document.getElementById("cfg-sheet-url").value.trim() || DEFAULT_SHEET_URL;
 
       recalculatePreview();
-      showToast("Regras salvas e sincronizando com a planilha...");
-      await pushToCloud();
+      showToast("Regras salvas e sincronizando com a nuvem...");
+      await pushToCloud({ kind: "rules" });
     }
 
     // ==================== ABAS & VISUALIZAÇÃO ====================
@@ -1326,7 +1506,7 @@
       if (idx === -1) return;
       appointments[idx].status = appointments[idx].status === "Recebido" ? "Pendente" : "Recebido";
       refreshAllViews();
-      await pushToCloud();
+      await pushToCloud({ kind: "upsert", item: { ...appointments[idx] } });
     }
 
     async function deleteAppointment(id) {
@@ -1334,7 +1514,7 @@
       appointments = appointments.filter(a => a.id !== id);
       refreshAllViews();
       showToast("Atendimento removido.");
-      await pushToCloud();
+      await pushToCloud({ kind: "delete", id });
     }
 
     function exportCSV() {

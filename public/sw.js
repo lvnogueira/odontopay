@@ -1,8 +1,11 @@
-const CACHE_NAME = 'odontopay-pwa-v3';
+const CACHE_NAME = 'odontopay-pwa-v4';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './manifest.json'
+  './manifest.json',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png'
 ];
 
 // Instala o Service Worker e armazena os arquivos essenciais em cache
@@ -25,9 +28,11 @@ self.addEventListener('activate', (event) => {
 
 // Intercepta requisições: ignora APIs externas e usa rede com fallback para cache
 self.addEventListener('fetch', (event) => {
+  // A API (/api/*) nunca passa pelo cache: dados sempre frescos e nada sensível guardado no SW.
+  const url = new URL(event.request.url);
   if (
-    event.request.url.includes('script.google.com') ||
-    event.request.url.includes('generativelanguage.googleapis.com')
+    (url.origin === self.location.origin && url.pathname.startsWith('/api/')) ||
+    event.request.method !== 'GET'
   ) {
     return;
   }
@@ -35,6 +40,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((response) => {
+        if (!response || (response.status !== 200 && response.type !== 'opaque')) return response;
         const clone = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         return response;
