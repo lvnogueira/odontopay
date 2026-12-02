@@ -546,6 +546,7 @@
     const SESSION_KEY = "odontopay_session_v1";
     const LOCAL_PIN_KEY = "odontopay_localpin_v1";
     const OUTBOX_KEY = "odontopay_outbox_v1";
+    const REJECTED_KEY = "odontopay_rejected_v1"; // alterações recusadas pelo servidor: guardadas, nunca descartadas
     const MAX_LOCAL_PIN_FAILS = 5;
 
     let pinBuffer = "";
@@ -579,6 +580,19 @@
         navigator.serviceWorker.register("./sw.js").catch(() => {});
       });
     }
+
+    // Pede ao navegador para não apagar os dados locais (importante no iPhone).
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+
+    // Reenvia a fila assim que a internet volta ou o app volta para a tela.
+    function retryPendingSync() {
+      if (outbox.length > 0 && getSession() && navigator.onLine !== false) {
+        pushToCloud().catch(() => {});
+      }
+    }
+    window.addEventListener("online", retryPendingSync);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") retryPendingSync(); });
+    setInterval(retryPendingSync, 60000);
 
     window.addEventListener("DOMContentLoaded", () => {
       loadLocalCache();
@@ -804,10 +818,18 @@
       setSyncStatus("loading", "Sincronizando...");
       try {
         await flushOutbox();
-        if (outbox.length > 0) throw new Error("alterações pendentes não enviadas");
         const data = await apiFetch("/data");
         if (data && Array.isArray(data.appointments)) {
-          appointments = data.appointments;
+          // O servidor é a fonte da verdade, mas alterações feitas enquanto a lista
+          // era baixada (ainda na fila) são reaplicadas por cima para não sumirem da tela.
+          const list = data.appointments.slice();
+          for (const op of outbox) {
+            const id = op.kind === "upsert" ? op.item.id : op.id;
+            const i = list.findIndex(a => a.id === id);
+            if (op.kind === "upsert") { if (i === -1) list.unshift(op.item); else list[i] = op.item; }
+            else if (op.kind === "delete" && i !== -1) list.splice(i, 1);
+          }
+          appointments = list;
         }
         if (data && data.rules && (Number(data.rules.updatedAt || 0) >= Number(rules.updatedAt || 0))) {
           rules = { ...rules, ...data.rules };
@@ -849,9 +871,15 @@
                 await apiFetch("/rules", { method: "PUT", body: JSON.stringify(op.rules) });
               }
             } catch (err) {
-              // Erro de validação (4xx) não adianta repetir; descarta para não travar a fila.
-              if (!(err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429)) throw err;
+              // Erro de validação (400/413/422) não adianta repetir. Para não travar a fila,
+              // a operação sai da fila mas fica guardada no aparelho (nada é descartado).
+              if (![400, 413, 422].includes(err.status)) throw err;
               console.warn("Operação recusada pelo servidor:", op, err);
+              try {
+                const rejected = JSON.parse(safeGetStorage(REJECTED_KEY) || "[]");
+                rejected.push({ ...op, error: err.message, at: new Date().toISOString() });
+                safeSetStorage(REJECTED_KEY, JSON.stringify(rejected));
+              } catch (e) {}
             }
             outbox.shift();
             saveLocalCache();

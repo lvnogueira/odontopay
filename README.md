@@ -32,17 +32,49 @@ npx wrangler secret put GEMINI_API_KEY     # chave do Google AI Studio
 npm run deploy                             # publica em https://odontopay.<sua-conta>.workers.dev
 ```
 
-## Migrar os dados da planilha
+## Virada da planilha para o app novo (sem perder dados)
 
-```bash
-node scripts/migrate-from-sheet.mjs "https://script.google.com/macros/s/.../exec"
-npx wrangler d1 execute odontopay --remote --file migration-data.sql
-rm migration-data.sql                      # contém dados de pacientes
-```
+A Gabi usa só o iPhone. O app novo fica em outro endereço, então ele começa sem nada guardado no
+aparelho: tudo precisa estar no D1 **antes** de ela trocar de app.
 
-Depois de conferir os dados no app novo, **desative a implantação do Apps Script**
-(Apps Script > Implantar > Gerenciar implantações > Arquivar). A URL antiga está no histórico
-público do repositório e hoje devolve todos os dados sem pedir PIN.
+1. Peça para a Gabi **parar de usar o app antigo** até o fim da virada.
+   (O app antigo baixa a planilha e substitui a lista do aparelho ao abrir, então a planilha já é
+   a cópia completa do que ela registrou.)
+2. Backup + SQL:
+   ```bash
+   node scripts/migrate-from-sheet.mjs "https://script.google.com/macros/s/.../exec"
+   ```
+   Isso salva `backup-planilha-<data>.json` (guarde num lugar seguro, fora do repositório) e
+   mostra quantos atendimentos e o total em R$. Se avisar de linhas sem data ou valor,
+   corrija na planilha e rode de novo. Faça também uma cópia da planilha no Google Drive
+   (Arquivo > Fazer uma cópia).
+3. Gravar no D1:
+   ```bash
+   npx wrangler d1 execute odontopay --remote --file migration-data.sql
+   ```
+4. Conferir:
+   ```bash
+   node scripts/migrate-from-sheet.mjs --verify backup-planilha-<data>.json
+   ```
+   Só siga se terminar com "OK". Ele confere id por id, a quantidade, o total em R$ e os recebidos.
+5. No app novo, entre com o PIN e confira com a Gabi a quantidade de atendimentos e o total do mês.
+6. Só então **arquive a implantação do Apps Script** (Apps Script > Implantar > Gerenciar
+   implantações > Arquivar). Assim o app antigo não consegue mais gravar nada, e a URL antiga,
+   que está no histórico público do repositório, para de expor os dados.
+7. `rm migration-data.sql` (contém dados de pacientes).
+
+## Proteções contra perda de dados no app novo
+
+- O servidor é a fonte da verdade. Cada alteração vira um item numa fila no aparelho e só sai da
+  fila depois que o servidor confirma.
+- Sem internet, a fila fica guardada e é reenviada quando a internet volta, quando o app volta
+  para a tela e a cada minuto.
+- Se o servidor recusar uma alteração (dado inválido), ela é guardada em
+  `odontopay_rejected_v1` no aparelho em vez de ser descartada.
+- O app pede ao navegador armazenamento persistente (`navigator.storage.persist`).
+- O D1 tem Time Travel: dá para voltar o banco a qualquer minuto dos últimos 7 dias (plano grátis)
+  com `npx wrangler d1 time-travel restore odontopay --timestamp <data>`.
+- O botão de exportar CSV do app continua funcionando como backup manual.
 
 ## Operação
 
