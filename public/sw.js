@@ -25,9 +25,11 @@ self.addEventListener('activate', (event) => {
 
 // Intercepta requisições: ignora APIs externas e usa rede com fallback para cache
 self.addEventListener('fetch', (event) => {
+  // A API (/api/*) nunca passa pelo cache: dados sempre frescos e nada sensível guardado no SW.
+  const url = new URL(event.request.url);
   if (
-    event.request.url.includes('script.google.com') ||
-    event.request.url.includes('generativelanguage.googleapis.com')
+    (url.origin === self.location.origin && url.pathname.startsWith('/api/')) ||
+    event.request.method !== 'GET'
   ) {
     return;
   }
