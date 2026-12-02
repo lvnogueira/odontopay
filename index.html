@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#2563eb" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="OdontoPay" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>OdontoPay v2 - Gestão de Atendimentos & Repasses</title>
   <link rel="manifest" href="./manifest.json" />
@@ -573,6 +575,13 @@
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
         navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
+    // Pede ao navegador para não apagar os dados locais por falta de espaço/uso (Safari/iOS e Chrome)
+    if (navigator.storage && navigator.storage.persist) {
+      window.addEventListener("load", () => {
+        navigator.storage.persisted().then((ok) => ok || navigator.storage.persist()).catch(() => {});
       });
     }
 
