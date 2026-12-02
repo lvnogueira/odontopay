@@ -2,6 +2,8 @@
 
 PWA de recebimentos (Particular/Convênio) com backend em **Cloudflare Workers + D1**.
 
+No ar em **https://odontopay.lvechinogue.workers.dev/** (publicado automaticamente a cada push em `main` pelo Workers Builds).
+
 - `public/` – o app (index.html, sw.js, manifest.json), servido como Static Assets do Worker.
 - `src/worker.js` – API em `/api/*`: login por PIN, atendimentos, regras e IA (Gemini).
 - `migrations/` – esquema do banco D1.
@@ -22,7 +24,7 @@ PWA de recebimentos (Particular/Convênio) com backend em **Cloudflare Workers +
 ## Publicação pelo navegador (Workers Builds)
 
 O banco D1 `odontopay` já existe e já tem as tabelas (o `database_id` está no `wrangler.jsonc`).
-A ramificação de produção do Worker está apontada para o branch do PR #2 até o merge; depois do merge, troque para `main`.
+A ramificação de produção do Worker é `main`.
 
 1. Cloudflare > Workers & Pages > Create application > importar repositório do GitHub > `lvnogueira/odontopay`.
    Nome do projeto: `odontopay`. Comando de deploy: `npx wrangler deploy` (padrão).
