@@ -19,7 +19,19 @@ PWA de recebimentos (Particular/Convênio) com backend em **Cloudflare Workers +
 - Cada alteração salva só o atendimento alterado (antes, o último aparelho a salvar sobrescrevia tudo).
   Sem internet, as alterações ficam numa fila no aparelho e sobem na próxima sincronização.
 
-## Primeira publicação
+## Publicação pelo navegador (Workers Builds)
+
+O banco D1 `odontopay` já existe e já tem as tabelas (o `database_id` está no `wrangler.jsonc`).
+
+1. Cloudflare > Workers & Pages > Create application > importar repositório do GitHub > `lvnogueira/odontopay`.
+   Nome do projeto: `odontopay`. Comando de deploy: `npx wrangler deploy` (padrão).
+2. Settings > Build > Branch control: escolha o branch que deve ir para o ar (o do PR, ou `main` depois do merge).
+3. Settings > Variables and Secrets > Add: tipo **Secret**, `APP_PIN` = PIN novo de 4 dígitos.
+   (Opcional) Secret `GEMINI_API_KEY`.
+4. Abra a URL `odontopay.<conta>.workers.dev` e entre com o PIN. **O primeiro login importa
+   a planilha antiga automaticamente** (uma única vez, guardando uma cópia bruta em `import_backups`).
+
+## Primeira publicação pela linha de comando (alternativa)
 
 Pré-requisito: Node 20+ e login na conta Cloudflare (`npx wrangler login`).
 

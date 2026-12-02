@@ -12,13 +12,15 @@
     {
       "binding": "DB",
       "database_name": "odontopay",
-      // Troque pelo id que aparece em `npx wrangler d1 create odontopay`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Banco criado em 2026-12-02
+      "database_id": "045c4c91-3633-4004-8466-4f911d82f55d",
       "migrations_dir": "migrations"
     }
   ],
   "vars": {
-    "GEMINI_MODEL": "gemini-2.5-flash"
+    "GEMINI_MODEL": "gemini-2.5-flash",
+    // Planilha antiga: importada uma única vez, no primeiro login (ver importFromLegacySheet)
+    "LEGACY_SHEET_URL": "https://script.google.com/macros/s/AKfycbxM-ATzLU4v4CaCwSKAKj1SmXYvovSJBJgdx0YY-JEBLlrFf4vv_ingNiD7dOV4pDwu/exec"
   },
   "observability": { "enabled": true }
 }

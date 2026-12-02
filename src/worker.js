@@ -5,7 +5,8 @@
 //   APP_PIN         PIN de acesso (só existe no servidor)
 //   GEMINI_API_KEY  chave da API do Google Gemini
 // Variáveis (wrangler.jsonc > vars):
-//   GEMINI_MODEL    modelo do Gemini (padrão: gemini-2.5-flash)
+//   GEMINI_MODEL      modelo do Gemini (padrão: gemini-2.5-flash)
+//   LEGACY_SHEET_URL  URL /exec do Apps Script antigo, importada uma única vez no primeiro login
 
 const SESSION_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60 dias, renovado com o uso
 const FAILS_BEFORE_LOCK = 5;
@@ -99,13 +100,113 @@ async function login(request, env) {
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   const expiresAt = now + SESSION_TTL_MS;
+  // Primeiro login de todos: traz os dados da planilha antiga (só acontece uma vez).
+  let imported = null;
+  try {
+    imported = await importFromLegacySheet(env);
+  } catch (err) {
+    console.error("Falha ao importar a planilha (tenta de novo no próximo login):", err && err.stack ? err.stack : err);
+  }
+
   await env.DB.batch([
     env.DB.prepare("UPDATE auth_state SET fails = 0, lockouts = 0, locked_until = 0 WHERE id = 1"),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
     env.DB.prepare("INSERT INTO sessions (token_hash, created_at, expires_at, last_used_at, user_agent) VALUES (?, ?, ?, ?, ?)")
       .bind(tokenHash, now, expiresAt, now, (request.headers.get("User-Agent") || "").slice(0, 200)),
   ]);
-  return json({ ok: true, token, expiresAt });
+  return json({ ok: true, token, expiresAt, imported });
+}
+
+// ==================== IMPORTAÇÃO DA PLANILHA ANTIGA ====================
+// Roda no máximo uma vez com sucesso: depois que existe um backup gravado, não faz mais nada.
+// Usa INSERT OR IGNORE, então nunca sobrescreve um atendimento que já exista no banco.
+async function importFromLegacySheet(env) {
+  if (!env.LEGACY_SHEET_URL) return null;
+  const done = await env.DB.prepare("SELECT id FROM import_backups LIMIT 1").first();
+  if (done) return null;
+
+  const url = env.LEGACY_SHEET_URL + (env.LEGACY_SHEET_URL.includes("?") ? "&" : "?") + "t=" + Date.now();
+  const res = await fetch(url, { redirect: "follow" });
+  if (!res.ok) throw new Error("Apps Script respondeu HTTP " + res.status);
+  const raw = await res.text();
+  const data = JSON.parse(raw);
+  if (!data || !Array.isArray(data.appointments)) throw new Error("Resposta da planilha sem lista de atendimentos");
+
+  const now = Date.now();
+  const stmts = [];
+  const skipped = [];
+  let srcAmount = 0;
+
+  // Regras: usa as da planilha; se não vierem, deduz dos atendimentos mais recentes de cada tipo.
+  const r = data.rules && typeof data.rules === "object" ? data.rules : {};
+  const latest = (type) => data.appointments.find((a) => a && normType(a.type) === type && Number.isFinite(Number(a.commissionPct)));
+  const lp = latest("Particular"), lc = latest("Convênio");
+  const monthsBetween = (a) => {
+    const d = normDate(a && a.date), pm = String((a && a.payoutMonth) || "");
+    if (!d || !/^\d{4}-\d{2}$/.test(pm)) return null;
+    return (Number(pm.slice(0, 4)) - Number(d.slice(0, 4))) * 12 + Number(pm.slice(5, 7)) - Number(d.slice(5, 7));
+  };
+  const pick = (...vals) => vals.find((v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)));
+  const rules = {
+    particularPct: Number(pick(r.particularPct, lp && lp.commissionPct, 50)),
+    particularMonths: Math.trunc(Number(pick(r.particularMonths, monthsBetween(lp), 1))),
+    convenioPct: Number(pick(r.convenioPct, lc && lc.commissionPct, 40)),
+    convenioMonths: Math.trunc(Number(pick(r.convenioMonths, monthsBetween(lc), 2))),
+  };
+  stmts.push(env.DB.prepare(
+    "UPDATE rules SET particular_pct = ?, particular_months = ?, convenio_pct = ?, convenio_months = ?, updated_at = ? WHERE id = 1 AND updated_at = 0"
+  ).bind(rules.particularPct, rules.particularMonths, rules.convenioPct, rules.convenioMonths, now));
+
+  data.appointments.forEach((a, i) => {
+    if (!a || typeof a !== "object") { skipped.push({ index: i, motivo: "linha vazia" }); return; }
+    const date = normDate(a.date) || normDate(a.createdAt);
+    const amount = a.amount === "" || a.amount === null ? NaN : Number(String(a.amount).replace(",", "."));
+    if (!date || !Number.isFinite(amount)) { skipped.push({ index: i, id: a.id, patientName: a.patientName, motivo: "sem data ou valor" }); return; }
+    const type = normType(a.type);
+    const pct = Number.isFinite(Number(a.commissionPct)) && a.commissionPct !== "" ? Number(a.commissionPct) : (type === "Particular" ? rules.particularPct : rules.convenioPct);
+    const commission = Number.isFinite(Number(a.commission)) && a.commission !== "" ? Number(a.commission) : Number(((amount * pct) / 100).toFixed(2));
+    const offset = type === "Particular" ? rules.particularMonths : rules.convenioMonths;
+    const payout = /^\d{4}-\d{2}$/.test(String(a.payoutMonth || "")) ? String(a.payoutMonth) : addMonthsYM(date, offset);
+    const id = a.id ? String(a.id).slice(0, 64) : `mig_${i}_${date}`;
+    srcAmount += amount;
+    stmts.push(env.DB.prepare(
+      `INSERT OR IGNORE INTO appointments (id, patient_name, type, amount, commission_pct, commission, date, payout_month, notes, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, String(a.patientName || "").trim().slice(0, 200) || "(sem nome)", type, amount, pct, commission, date, payout,
+      String(a.notes || "").slice(0, 2000), a.status === "Recebido" ? "Recebido" : "Pendente",
+      a.createdAt ? String(a.createdAt).slice(0, 40) : new Date(now).toISOString(), now));
+  });
+
+  const summary = {
+    linhasPlanilha: data.appointments.length,
+    importaveis: data.appointments.length - skipped.length,
+    totalValor: Math.round(srcAmount * 100) / 100,
+    ignoradas: skipped,
+    regras: rules,
+  };
+  stmts.push(env.DB.prepare("INSERT INTO import_backups (created_at, source, raw, summary) VALUES (?, ?, ?, ?)")
+    .bind(now, "apps-script", raw, JSON.stringify(summary)));
+  await env.DB.batch(stmts); // tudo ou nada
+  return summary;
+}
+
+function normType(t) {
+  return /conv/i.test(String(t || "")) ? "Convênio" : "Particular";
+}
+
+function normDate(v) {
+  const s = String(v || "");
+  let m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (m) return m[1];
+  m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return null;
+}
+
+function addMonthsYM(date, offset) {
+  const y = Number(date.slice(0, 4)), mo = Number(date.slice(5, 7)) - 1 + offset;
+  const yy = y + Math.floor(mo / 12), mm = ((mo % 12) + 12) % 12 + 1;
+  return `${yy}-${String(mm).padStart(2, "0")}`;
 }
 
 async function requireSession(request, env) {
