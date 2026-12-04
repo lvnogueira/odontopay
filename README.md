@@ -5,7 +5,8 @@ PWA de recebimentos (Particular/Convênio) com backend em **Cloudflare Workers +
 No ar em **https://odontopay.lvechinogue.workers.dev/** (publicado automaticamente a cada push em `main` pelo Workers Builds).
 
 - `public/` – o app (index.html, sw.js, manifest.json), servido como Static Assets do Worker.
-- `src/worker.js` – API em `/api/*`: login por PIN, atendimentos, regras e IA (Gemini).
+- `src/worker.js` – API em `/api/*`: login por PIN ou Face ID, atendimentos, regras e IA (Gemini).
+- `src/webauthn.js` – conferência das passkeys (Face ID) no servidor, só com WebCrypto.
 - `migrations/` – esquema do banco D1.
 - `scripts/migrate-from-sheet.mjs` – copia os dados da planilha antiga (Apps Script) para o D1.
 
@@ -20,6 +21,27 @@ No ar em **https://odontopay.lvechinogue.workers.dev/** (publicado automaticamen
 - A API só aceita chamadas do próprio domínio e valida todos os campos.
 - Cada alteração salva só o atendimento alterado (antes, o último aparelho a salvar sobrescrevia tudo).
   Sem internet, as alterações ficam numa fila no aparelho e sobem na próxima sincronização.
+
+## Desbloqueio com Face ID (passkey)
+
+- **Ativar:** no app, aba *Regras & Nuvem* > *Desbloqueio com Face ID*: digita o PIN e confirma com o rosto.
+  O PIN é pedido de novo de propósito, para que só quem sabe o PIN consiga cadastrar um rosto.
+- **Usar:** ao abrir o app, o iPhone pede o Face ID sozinho (ou pelo botão *Desbloquear com Face ID*).
+  Se o rosto falhar, o próprio iPhone oferece o código do aparelho. O PIN continua funcionando.
+  Com o Face ID ativo, o app também se bloqueia se ficar mais de 5 minutos em segundo plano.
+- **Segurança:** o servidor guarda só a chave pública. A cada desbloqueio, o iPhone assina um desafio
+  de uso único (vale 5 min) e o Worker confere a assinatura, o domínio e a verificação do usuário
+  antes de abrir uma sessão nova (a anterior é apagada). Sem internet, o Face ID só destrava a tela;
+  os dados já estão no aparelho e a sessão existente continua valendo.
+- **iPhone novo:** a passkey vem pelo iCloud (Senhas), então o botão de Face ID já funciona. Se não vier,
+  entra com o PIN e ativa de novo.
+- **Perdeu o iPhone:** remova o aparelho na lista do app (de outro aparelho, entrando com o PIN), ou:
+  `npx wrangler d1 execute odontopay --remote --command "DELETE FROM passkeys"`. Troque também o PIN
+  e derrube as sessões (ver *Operação*).
+- As tabelas `passkeys` e `webauthn_challenges` são criadas pelo próprio Worker na primeira vez
+  (`CREATE TABLE IF NOT EXISTS`), sem mexer nas tabelas existentes. `migrations/0003_passkeys.sql`
+  tem o mesmo esquema.
+- A passkey fica presa ao domínio. Se o app mudar de endereço, é só entrar com o PIN e ativar de novo.
 
 ## Publicação pelo navegador (Workers Builds)
 

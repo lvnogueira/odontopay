@@ -118,6 +118,16 @@
       </div>
       <p id="pin-error-msg" class="text-xs font-semibold text-softPink-600 h-5 mb-4"></p>
 
+      <div id="faceid-unlock" class="hidden mb-5">
+        <button type="button" id="btn-faceid-unlock" onclick="unlockWithFaceId(false)" class="w-full max-w-[260px] mx-auto flex items-center justify-center gap-2.5 h-14 rounded-2xl bg-gradient-to-r from-brandBlue-600 to-softPink-500 text-white font-extrabold text-sm shadow-lg shadow-brandBlue-500/25 transition active:scale-[0.98]">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M7 3H5a2 2 0 00-2 2v2m14-4h2a2 2 0 012 2v2M7 21H5a2 2 0 01-2-2v-2m14 4h2a2 2 0 002-2v-2M9 9v1m6-1v1m-3 0v3h-1m-2 3a4 4 0 006 0" />
+          </svg>
+          <span>Desbloquear com Face ID</span>
+        </button>
+        <p class="text-[11px] text-slate-400 mt-3">ou digite o PIN</p>
+      </div>
+
       <div class="grid grid-cols-3 gap-3 max-w-[260px] mx-auto">
         <button type="button" onclick="pressPinDigit('1')" class="h-14 rounded-2xl bg-brandBlue-50 hover:bg-brandBlue-100 active:bg-brandBlue-200 text-brandBlue-900 font-bold text-xl transition">1</button>
         <button type="button" onclick="pressPinDigit('2')" class="h-14 rounded-2xl bg-brandBlue-50 hover:bg-brandBlue-100 active:bg-brandBlue-200 text-brandBlue-900 font-bold text-xl transition">2</button>
@@ -473,6 +483,35 @@
             Salvar Regras & Sincronizar
           </button>
         </form>
+
+        <!-- ==================== FACE ID ==================== -->
+        <div id="faceid-settings" class="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 class="text-lg font-extrabold text-brandBlue-900">Desbloqueio com Face ID</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Abra o app com o rosto em vez do PIN. Se o Face ID falhar, o iPhone oferece o código dele. O PIN continua valendo como alternativa.</p>
+          </div>
+
+          <p id="faceid-status" class="text-sm font-bold text-slate-700"></p>
+
+          <div id="faceid-setup" class="space-y-3">
+            <div>
+              <label for="faceid-pin" class="block text-xs font-bold text-brandBlue-900 mb-1">Confirme seu PIN para ativar</label>
+              <input type="password" id="faceid-pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" class="w-32 rounded-xl border border-brandBlue-200 bg-white px-3.5 py-2.5 text-base font-extrabold tracking-[0.4em] text-brandBlue-900">
+            </div>
+            <button type="button" id="btn-faceid-enable" onclick="startFaceIdSetup()" class="w-full sm:w-auto px-6 py-3 rounded-2xl bg-gradient-to-r from-brandBlue-600 to-softPink-500 text-white font-extrabold text-sm shadow-md transition">
+              Ativar Face ID neste aparelho
+            </button>
+            <button type="button" id="btn-faceid-confirm" onclick="finishFaceIdSetup()" class="hidden w-full sm:w-auto px-6 py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm shadow-md transition">
+              Toque para confirmar com Face ID
+            </button>
+          </div>
+          <p id="faceid-msg" class="text-xs font-semibold text-softPink-600 min-h-[1rem]"></p>
+
+          <div>
+            <h3 class="text-xs font-extrabold text-brandBlue-900 uppercase tracking-wider mb-2">Aparelhos com Face ID</h3>
+            <div id="faceid-list" class="space-y-2 text-sm text-slate-600"></div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -609,6 +648,10 @@
       recalculatePreview();
       setupSpeechRecognition();
 
+      // Face ID: mostra o botão e, se este aparelho já tem o Face ID ativo, já pede o rosto ao abrir.
+      updateFaceIdButton();
+      prefetchPasskeyLogin().then(() => { if (getLocalPasskey()) unlockWithFaceId(true); });
+
       document.addEventListener("keydown", (e) => {
         if (!document.getElementById("pin-screen").classList.contains("hidden")) {
           if (e.key >= "0" && e.key <= "9") pressPinDigit(e.key);
@@ -734,7 +777,7 @@
         throw Object.assign(new Error("sessão expirada"), { status: 401 });
       }
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(data.error || "erro " + res.status), { status: res.status });
+      if (!res.ok) throw Object.assign(new Error(data.error || "erro " + res.status), { status: res.status, data });
       return data;
     }
 
@@ -766,12 +809,7 @@
       {
         if (result.ok) {
           pinBuffer = "";
-          setTimeout(() => {
-            document.getElementById("pin-screen").classList.add("hidden");
-            document.getElementById("app-shell").classList.remove("hidden");
-            refreshAllViews();
-            syncFromCloud(false);
-          }, 150);
+          setTimeout(onUnlocked, 150);
         } else {
           updatePinDots(true);
           document.getElementById("pin-error-msg").textContent = result.msg || "PIN incorreto. Tente novamente.";
@@ -805,7 +843,345 @@
       updatePinDots(false);
       document.getElementById("app-shell").classList.add("hidden");
       document.getElementById("pin-screen").classList.remove("hidden");
+      updateFaceIdButton();
+      if (!freshLoginChallenge()) prefetchPasskeyLogin();
     }
+
+    // ==================== FACE ID (PASSKEY) ====================
+    // O iPhone guarda uma passkey protegida pelo Face ID. Para desbloquear, ela assina um desafio do
+    // servidor, que confere a assinatura e abre a sessão. Sem internet, o Face ID só destrava a tela
+    // (os dados já estão no aparelho), e a sessão existente continua valendo.
+    const PASSKEY_KEY = "odontopay_passkey_v1";
+    const AUTO_LOCK_MS = 5 * 60 * 1000; // com Face ID ativo, bloqueia ao voltar depois de 5 min fora do app
+    let passkeyLogin = null;            // { hasPasskeys, publicKey, fetchedAt } pedido antes do toque
+    let faceIdBusy = false;
+    let pendingRegistration = null;
+    let hiddenAt = 0;
+
+    function b64urlToBuf(s) {
+      const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+      const bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+      return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer;
+    }
+    function bufToB64url(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    function passkeySupported() {
+      return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get && navigator.credentials.create);
+    }
+    function getLocalPasskey() {
+      try {
+        const p = JSON.parse(safeGetStorage(PASSKEY_KEY) || "null");
+        return p && p.id ? p : null;
+      } catch (e) { return null; }
+    }
+    function isAppUnlocked() {
+      return document.getElementById("pin-screen").classList.contains("hidden");
+    }
+
+    function updateFaceIdButton() {
+      const show = passkeySupported() && (!!getLocalPasskey() || !!(passkeyLogin && passkeyLogin.hasPasskeys));
+      document.getElementById("faceid-unlock").classList.toggle("hidden", !show);
+    }
+
+    // Pede o desafio antes do toque: no iPhone o Face ID precisa ser chamado direto no toque do botão.
+    async function prefetchPasskeyLogin() {
+      if (!passkeySupported() || navigator.onLine === false) return null;
+      try {
+        const res = await fetch(API_BASE + "/passkey/login/options", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return null;
+        passkeyLogin = { hasPasskeys: !!data.hasPasskeys, publicKey: data.publicKey || null, fetchedAt: Date.now() };
+        if (!data.hasPasskeys && getLocalPasskey()) {
+          // O Face ID foi removido no servidor: esquece neste aparelho também.
+          try { localStorage.removeItem(PASSKEY_KEY); } catch (e) {}
+        }
+        updateFaceIdButton();
+        return passkeyLogin;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function freshLoginChallenge() {
+      const p = passkeyLogin;
+      return p && p.publicKey && Date.now() - p.fetchedAt < 4 * 60 * 1000 ? p : null;
+    }
+
+    function onUnlocked() {
+      pinBuffer = "";
+      updatePinDots(false);
+      document.getElementById("pin-error-msg").textContent = "";
+      document.getElementById("pin-screen").classList.add("hidden");
+      document.getElementById("app-shell").classList.remove("hidden");
+      refreshAllViews();
+      syncFromCloud(false);
+    }
+
+    function setLockMsg(msg) {
+      document.getElementById("pin-error-msg").textContent = msg || "";
+    }
+
+    async function unlockWithFaceId(auto) {
+      if (faceIdBusy || isAppUnlocked() || !passkeySupported()) return;
+      faceIdBusy = true;
+      if (!auto) setLockMsg("");
+      try {
+        let login = freshLoginChallenge();
+        if (!login) login = (await prefetchPasskeyLogin()) && freshLoginChallenge();
+        const local = getLocalPasskey();
+        const offline = !login;
+        if (offline && !(local && getSession())) {
+          if (!auto) setLockMsg(navigator.onLine === false ? "Sem conexão. Use o PIN." : "Face ID indisponível agora. Use o PIN.");
+          return;
+        }
+
+        const publicKey = {
+          challenge: offline ? crypto.getRandomValues(new Uint8Array(32)) : b64urlToBuf(login.publicKey.challenge),
+          userVerification: "required",
+          timeout: 120000
+        };
+        if (!offline) publicKey.rpId = login.publicKey.rpId;
+        // Com a passkey conhecida, o iPhone vai direto ao Face ID; sem ela (iPhone novo), mostra a passkey do iCloud.
+        if (local) publicKey.allowCredentials = [{ type: "public-key", id: b64urlToBuf(local.id), transports: ["internal", "hybrid"] }];
+
+        let cred;
+        try {
+          cred = await navigator.credentials.get({ publicKey });
+        } catch (e) {
+          // Cancelado, ou o iPhone exigiu um toque: o desafio continua guardado para o próximo toque.
+          if (!auto) setLockMsg("Face ID cancelado. Tente de novo ou use o PIN.");
+          return;
+        }
+        if (!cred) return;
+
+        if (offline) {
+          onUnlocked();
+          return;
+        }
+
+        passkeyLogin = { ...passkeyLogin, publicKey: null }; // desafio usado
+        const r = cred.response;
+        const session = getSession();
+        let res, data;
+        try {
+          res = await fetch(API_BASE + "/passkey/login/verify", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(session ? { Authorization: "Bearer " + session.token } : {})
+            },
+            body: JSON.stringify({
+              id: cred.id,
+              response: {
+                clientDataJSON: bufToB64url(r.clientDataJSON),
+                authenticatorData: bufToB64url(r.authenticatorData),
+                signature: bufToB64url(r.signature),
+                userHandle: r.userHandle ? bufToB64url(r.userHandle) : null
+              }
+            })
+          });
+          data = await res.json().catch(() => ({}));
+        } catch (e) {
+          // Caiu a conexão no meio: o Face ID já foi confirmado pelo iPhone, então destrava se houver sessão.
+          if (getSession()) onUnlocked();
+          else setLockMsg("Sem conexão. Use o PIN.");
+          return;
+        }
+
+        if (res.ok && data.ok && data.token) {
+          safeSetStorage(SESSION_KEY, JSON.stringify({ token: data.token, expiresAt: data.expiresAt }));
+          safeSetStorage(PASSKEY_KEY, JSON.stringify({ id: cred.id }));
+          localPinFails = 0;
+          onUnlocked();
+        } else if (data.error === "unknown_passkey") {
+          try { localStorage.removeItem(PASSKEY_KEY); } catch (e) {}
+          setLockMsg("Este Face ID foi desativado. Entre com o PIN.");
+          prefetchPasskeyLogin();
+        } else {
+          setLockMsg("Não deu para confirmar o Face ID. Use o PIN.");
+        }
+      } finally {
+        faceIdBusy = false;
+        if (!isAppUnlocked() && !freshLoginChallenge()) prefetchPasskeyLogin();
+      }
+    }
+
+    // ----- Ativação (aba Regras & Nuvem) -----
+    function setFaceIdMsg(msg, ok) {
+      const el = document.getElementById("faceid-msg");
+      el.textContent = msg || "";
+      el.className = "text-xs font-semibold min-h-[1rem] " + (ok ? "text-emerald-600" : "text-softPink-600");
+    }
+
+    async function startFaceIdSetup() {
+      setFaceIdMsg("");
+      if (!passkeySupported()) {
+        setFaceIdMsg("Este aparelho ou navegador não oferece Face ID para o app.");
+        return;
+      }
+      const pinEl = document.getElementById("faceid-pin");
+      const pin = pinEl.value.trim();
+      if (!/^\d{4}$/.test(pin)) {
+        setFaceIdMsg("Digite seu PIN de 4 dígitos para confirmar.");
+        pinEl.focus();
+        return;
+      }
+      const btn = document.getElementById("btn-faceid-enable");
+      btn.disabled = true;
+      try {
+        const data = await apiFetch("/passkey/register/options", { method: "POST", body: JSON.stringify({ pin }) });
+        pinEl.value = "";
+        pendingRegistration = data.publicKey;
+        await finishFaceIdSetup();
+      } catch (e) {
+        if (e.status === 403) setFaceIdMsg("PIN incorreto.");
+        else if (e.status === 429 && e.data && e.data.lockedUntil) {
+          const mins = Math.max(1, Math.ceil((e.data.lockedUntil - Date.now()) / 60000));
+          setFaceIdMsg(`Muitas tentativas. Tente em ${mins} min.`);
+        } else if (e.status === 409) setFaceIdMsg(e.message);
+        else if (e.status !== 401) setFaceIdMsg("Precisa de internet para ativar o Face ID.");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function finishFaceIdSetup() {
+      const pk = pendingRegistration;
+      if (!pk) return;
+      const confirmBtn = document.getElementById("btn-faceid-confirm");
+      let cred;
+      try {
+        cred = await navigator.credentials.create({
+          publicKey: {
+            ...pk,
+            challenge: b64urlToBuf(pk.challenge),
+            user: { ...pk.user, id: b64urlToBuf(pk.user.id) },
+            excludeCredentials: (pk.excludeCredentials || []).map(c => ({ ...c, id: b64urlToBuf(c.id) }))
+          }
+        });
+      } catch (e) {
+        if (e && e.name === "InvalidStateError") {
+          // A passkey já existe no iCloud deste aparelho: basta usá-la na tela de bloqueio.
+          pendingRegistration = null;
+          confirmBtn.classList.add("hidden");
+          setFaceIdMsg("Este aparelho já tem o Face ID do OdontoPay. Bloqueie o app e toque em Desbloquear com Face ID.", true);
+          return;
+        }
+        // O iPhone pode exigir um toque direto no botão: oferece o botão de confirmar.
+        confirmBtn.classList.remove("hidden");
+        setFaceIdMsg("Toque no botão verde para confirmar com o Face ID.");
+        return;
+      }
+      pendingRegistration = null;
+      confirmBtn.classList.add("hidden");
+      if (!cred) return;
+      try {
+        const r = cred.response;
+        const data = await apiFetch("/passkey/register/verify", {
+          method: "POST",
+          body: JSON.stringify({
+            id: cred.id,
+            response: {
+              clientDataJSON: bufToB64url(r.clientDataJSON),
+              attestationObject: bufToB64url(r.attestationObject)
+            }
+          })
+        });
+        safeSetStorage(PASSKEY_KEY, JSON.stringify({ id: data.passkey.id }));
+        setFaceIdMsg("Face ID ativado! Da próxima vez, o app abre com o seu rosto.", true);
+        showToast("Face ID ativado!");
+      } catch (e) {
+        setFaceIdMsg(e.status === 400 ? "O servidor não aceitou o Face ID. Tente de novo." : "Não deu para salvar o Face ID. Tente de novo.");
+      }
+      renderFaceIdSettings();
+    }
+
+    async function renderFaceIdSettings() {
+      const status = document.getElementById("faceid-status");
+      const list = document.getElementById("faceid-list");
+      const local = getLocalPasskey();
+      if (!passkeySupported()) {
+        status.textContent = "Este aparelho ou navegador não oferece Face ID para o app.";
+        document.getElementById("faceid-setup").classList.add("hidden");
+      } else {
+        status.textContent = local ? "✅ Face ID ativo neste aparelho." : "Face ID desativado neste aparelho.";
+        document.getElementById("faceid-setup").classList.toggle("hidden", !!local);
+      }
+      if (!getSession()) {
+        list.textContent = "Conecte-se à internet para ver os aparelhos.";
+        return;
+      }
+      try {
+        const data = await apiFetch("/passkeys");
+        const items = data.passkeys || [];
+        if (local && !items.some(p => p.id === local.id)) {
+          try { localStorage.removeItem(PASSKEY_KEY); } catch (e) {}
+          return renderFaceIdSettings();
+        }
+        list.innerHTML = "";
+        if (items.length === 0) {
+          list.textContent = "Nenhum aparelho ainda.";
+          return;
+        }
+        items.forEach(p => {
+          const row = document.createElement("div");
+          row.className = "flex items-center justify-between gap-3 rounded-xl bg-brandBlue-50/70 border border-brandBlue-100 px-3 py-2";
+          const info = document.createElement("div");
+          const title = document.createElement("p");
+          title.className = "font-bold text-brandBlue-900";
+          title.textContent = p.name + (local && local.id === p.id ? " (este aparelho)" : "");
+          const sub = document.createElement("p");
+          sub.className = "text-[11px] text-slate-500";
+          const fmt = (ms) => new Date(ms).toLocaleDateString("pt-BR");
+          sub.textContent = `Ativado em ${fmt(p.createdAt)}` + (p.lastUsedAt && p.lastUsedAt !== p.createdAt ? ` • último uso ${fmt(p.lastUsedAt)}` : "") + (p.backedUp ? " • salvo no iCloud" : "");
+          info.append(title, sub);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "shrink-0 px-3 py-1.5 rounded-lg bg-softPink-100 hover:bg-softPink-200 text-softPink-600 text-xs font-bold";
+          btn.textContent = "Remover";
+          btn.onclick = () => removePasskey(p.id, btn);
+          row.append(info, btn);
+          list.appendChild(row);
+        });
+      } catch (e) {
+        if (e.status !== 401) list.textContent = "Não deu para carregar a lista agora.";
+      }
+    }
+
+    async function removePasskey(id, btn) {
+      if (btn.dataset.confirm !== "1") {
+        btn.dataset.confirm = "1";
+        btn.textContent = "Confirmar remoção";
+        setTimeout(() => { btn.dataset.confirm = ""; btn.textContent = "Remover"; }, 4000);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await apiFetch("/passkeys/" + encodeURIComponent(id), { method: "DELETE" });
+        const local = getLocalPasskey();
+        if (local && local.id === id) { try { localStorage.removeItem(PASSKEY_KEY); } catch (e) {} }
+        showToast("Face ID removido deste aparelho.");
+        setFaceIdMsg("Para tirar a passkey do iPhone também: Ajustes > Senhas > OdontoPay.", true);
+      } catch (e) {
+        if (e.status !== 401) showToast("Não deu para remover agora.");
+      }
+      renderFaceIdSettings();
+    }
+
+    // Bloqueio automático ao voltar para o app depois de um tempo fora (só com Face ID ativo).
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+      } else if (hiddenAt && getLocalPasskey() && isAppUnlocked() && Date.now() - hiddenAt > AUTO_LOCK_MS) {
+        lockApp();
+        unlockWithFaceId(true);
+      }
+    });
 
     // ==================== SINCRONIZAÇÃO ====================
     function setSyncStatus(state, text) {
@@ -1336,6 +1712,7 @@
 
       if (tabName === "dashboard") renderDashboard();
       if (tabName === "history") renderHistory();
+      if (tabName === "rules") renderFaceIdSettings();
     }
 
     function refreshAllViews() {
