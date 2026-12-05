@@ -1,4 +1,4 @@
-const CACHE_NAME = 'odontopay-pwa-v5';
+const CACHE_NAME = 'odontopay-pwa-v6';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -37,8 +37,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Páginas (o app em si) sempre buscam a versão mais nova na rede; o cache é só para quando está offline.
+  const isPage = event.request.mode === 'navigate';
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, isPage ? { cache: 'no-cache' } : undefined)
       .then((response) => {
         if (!response || (response.status !== 200 && response.type !== 'opaque')) return response;
         const clone = response.clone();
