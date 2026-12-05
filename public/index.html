@@ -187,17 +187,17 @@
       </div>
 
       <!-- Navegação por Abas -->
-      <nav class="max-w-5xl mx-auto px-4 flex gap-1.5 overflow-x-auto pb-2.5">
-        <button type="button" id="tab-btn-register" onclick="switchTab('register')" class="tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-brandBlue-600 text-white shadow-sm">
+      <nav class="max-w-5xl mx-auto px-3 sm:px-4 grid grid-cols-4 gap-1 sm:gap-1.5 pb-2.5">
+        <button type="button" id="tab-btn-register" onclick="switchTab('register')" class="tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-brandBlue-600 text-white shadow-sm">
           <span>+ Registrar</span>
         </button>
-        <button type="button" id="tab-btn-dashboard" onclick="switchTab('dashboard')" class="tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
+        <button type="button" id="tab-btn-dashboard" onclick="switchTab('dashboard')" class="tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
           <span>Financeiro</span>
         </button>
-        <button type="button" id="tab-btn-history" onclick="switchTab('history')" class="tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
+        <button type="button" id="tab-btn-history" onclick="switchTab('history')" class="tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
           <span>Atendimentos</span>
         </button>
-        <button type="button" id="tab-btn-rules" onclick="switchTab('rules')" class="tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
+        <button type="button" id="tab-btn-rules" onclick="switchTab('rules')" class="tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100">
           <span>Regras & Nuvem</span>
         </button>
       </nav>
@@ -620,9 +620,80 @@
 
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").catch(() => {});
+        navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
       });
     }
+
+    // ==================== ATUALIZAÇÃO AUTOMÁTICA ====================
+    // O app instalado no iPhone volta do segundo plano sem recarregar a página. Por isso, ao abrir,
+    // ao voltar para a tela e a cada 10 min, conferimos se o index.html publicado mudou (ETag) e,
+    // se mudou, recarregamos sozinhos. Nunca no meio de um cadastro: espera ela terminar.
+    // Os dados não correm risco: a fila de alterações fica guardada no aparelho e sobe depois.
+    let loadedVersion = null;
+    let updatePending = false;
+
+    async function fetchAppVersion() {
+      try {
+        const res = await fetch("/", { method: "HEAD", cache: "no-store" });
+        if (!res.ok) return null;
+        return res.headers.get("ETag") || res.headers.get("Last-Modified");
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function isSafeToReload() {
+      const val = (id) => { const el = document.getElementById(id); return el ? String(el.value || "").trim() : ""; };
+      const modal = document.getElementById("edit-modal");
+      if (modal && !modal.classList.contains("hidden")) return false;
+      if (val("voice-transcript") || val("edit-voice-transcript") || val("faceid-pin")) return false;
+      if (typeof isRecording !== "undefined" && isRecording) return false;
+      if (typeof faceIdBusy !== "undefined" && faceIdBusy) return false;
+      if (typeof pendingRegistration !== "undefined" && pendingRegistration) return false;
+      const form = document.getElementById("appointment-form");
+      if (form) {
+        const name = form.querySelector('input[type="text"]');
+        const amount = form.querySelector('input[type="number"]');
+        if ((name && name.value.trim()) || (amount && String(amount.value).trim())) return false;
+      }
+      return true;
+    }
+
+    function reloadIfSafe() {
+      if (!updatePending) return;
+      if (!isSafeToReload()) return; // tenta de novo na próxima checagem
+      try { sessionStorage.setItem("odontopay_updated", "1"); } catch (e) {}
+      location.reload();
+    }
+
+    async function checkForAppUpdate() {
+      if (navigator.onLine === false) return;
+      if (!updatePending) {
+        const v = await fetchAppVersion();
+        if (!v) return;
+        if (loadedVersion === null) { loadedVersion = v; return; }
+        if (v === loadedVersion) return;
+        updatePending = true;
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+        }
+      }
+      reloadIfSafe();
+    }
+
+    window.addEventListener("load", () => {
+      checkForAppUpdate();
+      try {
+        if (sessionStorage.getItem("odontopay_updated")) {
+          sessionStorage.removeItem("odontopay_updated");
+          setTimeout(() => showToast("App atualizado para a versão nova."), 800);
+        }
+      } catch (e) {}
+    });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForAppUpdate(); });
+    window.addEventListener("online", checkForAppUpdate);
+    setInterval(checkForAppUpdate, 10 * 60 * 1000);
+    setInterval(reloadIfSafe, 30 * 1000);
 
     // Pede ao navegador para não apagar os dados locais por falta de espaço/uso (Safari/iOS e Chrome)
     if (navigator.storage && navigator.storage.persist) {
@@ -1705,10 +1776,10 @@
       document.getElementById(`tab-${tabName}`).classList.remove("hidden");
 
       document.querySelectorAll(".tab-btn").forEach(btn => {
-        btn.className = "tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100";
+        btn.className = "tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-white text-brandBlue-800 hover:bg-brandBlue-50 border border-brandBlue-100";
       });
       const activeBtn = document.getElementById(`tab-btn-${tabName}`);
-      activeBtn.className = "tab-btn flex-1 min-w-[125px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-brandBlue-600 text-white shadow-sm";
+      activeBtn.className = "tab-btn min-w-0 py-2 px-1 sm:px-3 rounded-xl text-[11px] leading-tight text-center sm:text-sm font-bold transition flex items-center justify-center gap-1.5 bg-brandBlue-600 text-white shadow-sm";
 
       if (tabName === "dashboard") renderDashboard();
       if (tabName === "history") renderHistory();
